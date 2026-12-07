@@ -3,19 +3,25 @@
 
 #include <QApplication>
 #include <QCloseEvent>
+#include <QDialog>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
+#include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMainWindow>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPushButton>
 #include <QStatusBar>
 #include <QTabWidget>
+#include <QVBoxLayout>
 
 // Main window shell. Kept dead simple because bloated IDE docks and telemetry
 // are the exact rubbish we are trying to avoid.
@@ -64,7 +70,6 @@ public:
                 text = QString::fromUtf8(reinterpret_cast<const char*>(mapped), static_cast<int>(sz));
                 file.unmap(mapped);
             } else {
-                // Fallback if the filesystem refuses mmap (e.g. dodgy network shares)
                 text = QString::fromUtf8(file.readAll());
             }
         }
@@ -79,7 +84,6 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override {
-        // Check every dirty tab before letting Windows nuke the process
         for (int i = tabs_->count() - 1; i >= 0; --i) {
             tabs_->setCurrentIndex(i);
             if (!maybeSaveEditor(qobject_cast<CodeEditor*>(tabs_->widget(i)))) {
@@ -201,7 +205,6 @@ private:
         updateStatus();
         return true;
     }
-
     void findText() {
         CodeEditor* ed = currentEditor();
         if (!ed) return;
@@ -212,13 +215,84 @@ private:
                                               ed->textCursor().selectedText(), &ok);
         if (ok && !query.isEmpty()) {
             if (!ed->find(query)) {
-                // Wrap around from top if we hit EOF
                 QTextCursor c = ed->textCursor();
                 c.movePosition(QTextCursor::Start);
                 ed->setTextCursor(c);
                 ed->find(query);
             }
         }
+    }
+
+    void replaceTextDialog() {
+        CodeEditor* ed = currentEditor();
+        if (!ed) return;
+
+        QDialog dlg(this);
+        dlg.setWindowTitle(QStringLiteral("Find & Replace"));
+        dlg.resize(400, 140);
+
+        auto* layout = new QVBoxLayout(&dlg);
+        auto* form = new QFormLayout();
+        auto* findInput = new QLineEdit(ed->textCursor().selectedText(), &dlg);
+        auto* replaceInput = new QLineEdit(&dlg);
+        form->addRow(QStringLiteral("Find:"), findInput);
+        form->addRow(QStringLiteral("Replace with:"), replaceInput);
+        layout->addLayout(form);
+
+        auto* btnRow = new QHBoxLayout();
+        auto* btnFind = new QPushButton(QStringLiteral("Find Next"), &dlg);
+        auto* btnReplace = new QPushButton(QStringLiteral("Replace"), &dlg);
+        auto* btnReplaceAll = new QPushButton(QStringLiteral("Replace All"), &dlg);
+        btnRow->addWidget(btnFind);
+        btnRow->addWidget(btnReplace);
+        btnRow->addWidget(btnReplaceAll);
+        layout->addLayout(btnRow);
+
+        auto findNext = [ed, findInput]() -> bool {
+            QString q = findInput->text();
+            if (q.isEmpty()) return false;
+            if (!ed->find(q)) {
+                QTextCursor c = ed->textCursor();
+                c.movePosition(QTextCursor::Start);
+                ed->setTextCursor(c);
+                return ed->find(q);
+            }
+            return true;
+        };
+
+        connect(btnFind, &QPushButton::clicked, &dlg, findNext);
+
+        connect(btnReplace, &QPushButton::clicked, &dlg, [ed, findInput, replaceInput, findNext]() {
+            QString q = findInput->text();
+            if (q.isEmpty()) return;
+            QTextCursor c = ed->textCursor();
+            if (c.hasSelection() && c.selectedText() == q) {
+                c.insertText(replaceInput->text());
+            }
+            findNext();
+        });
+
+        connect(btnReplaceAll, &QPushButton::clicked, &dlg, [this, ed, findInput, replaceInput]() {
+            QString q = findInput->text();
+            if (q.isEmpty()) return;
+            QString rep = replaceInput->text();
+
+            // Wrap everything in a single undo block so Ctrl+Z reverts the whole mess at once
+            QTextCursor c = ed->textCursor();
+            c.beginEditBlock();
+            c.movePosition(QTextCursor::Start);
+            ed->setTextCursor(c);
+
+            int count = 0;
+            while (ed->find(q)) {
+                ed->textCursor().insertText(rep);
+                ++count;
+            }
+            c.endEditBlock();
+            status_label_->setText(QStringLiteral(" Replaced %1 occurrence(s)").arg(count));
+        });
+
+        dlg.exec();
     }
 
     void updateStatus() {
@@ -248,6 +322,7 @@ private:
 
         QMenu* editMenu = menuBar()->addMenu(QStringLiteral("&Edit"));
         editMenu->addAction(QStringLiteral("&Find..."), this, &ShardWindow::findText, QKeySequence::Find);
+        editMenu->addAction(QStringLiteral("&Replace..."), this, &ShardWindow::replaceTextDialog, QKeySequence(Qt::CTRL + Qt::Key_H));
     }
 };
 

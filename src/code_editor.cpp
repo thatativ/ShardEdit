@@ -56,6 +56,31 @@ void CodeEditor::keyPressEvent(QKeyEvent* event) {
         insertPlainText(QStringLiteral("    "));
         return;
     }
+
+    // Basic auto-indent so hitting Enter doesn't dump you back at column 1 like Windows Notepad
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        QTextCursor cursor = textCursor();
+        QString line = cursor.block().text().left(cursor.positionInBlock());
+
+        QString indent;
+        for (QChar ch : line) {
+            if (ch == QLatin1Char(' ') || ch == QLatin1Char('\t')) {
+                indent.append(ch);
+            } else {
+                break;
+            }
+        }
+
+        QString trimmed = line.trimmed();
+        if (trimmed.endsWith(QLatin1Char('{')) || trimmed.endsWith(QLatin1Char(':'))) {
+            indent.append(QStringLiteral("    "));
+        }
+
+        QPlainTextEdit::keyPressEvent(event);
+        insertPlainText(indent);
+        return;
+    }
+
     QPlainTextEdit::keyPressEvent(event);
 }
 
