@@ -1,6 +1,7 @@
 ﻿#include "code_editor.hpp"
 #include "highlighter.hpp"
 
+#include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDialog>
@@ -21,6 +22,7 @@
 #include <QPushButton>
 #include <QStatusBar>
 #include <QTabWidget>
+#include <QTextCodec>
 #include <QVBoxLayout>
 
 // Main window shell. Kept dead simple because bloated IDE docks and telemetry
@@ -46,6 +48,7 @@ public:
         });
 
         connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
+            syncEncodingMenu();
             updateStatus();
         });
 
@@ -53,7 +56,7 @@ public:
         createNewTab();
     }
 
-    void openFile(const QString& path) {
+    void openFile(const QString& path, const QByteArray& codecName = "UTF-8") {
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly)) {
             QMessageBox::warning(this, QStringLiteral("Error"),
@@ -62,23 +65,28 @@ public:
         }
 
         // Map the file straight into memory instead of doing sluggish buffered QTextStream reads
-        QString text;
+        QByteArray rawBytes;
         qint64 sz = file.size();
         if (sz > 0) {
             uchar* mapped = file.map(0, sz);
             if (mapped) {
-                text = QString::fromUtf8(reinterpret_cast<const char*>(mapped), static_cast<int>(sz));
+                rawBytes = QByteArray(reinterpret_cast<const char*>(mapped), static_cast<int>(sz));
                 file.unmap(mapped);
             } else {
-                text = QString::fromUtf8(file.readAll());
+                rawBytes = file.readAll();
             }
         }
         file.close();
 
+        QTextCodec* codec = QTextCodec::codecForName(codecName);
+        QString text = codec ? codec->toUnicode(rawBytes) : QString::fromUtf8(rawBytes);
+
         CodeEditor* ed = createNewTab(QFileInfo(path).fileName());
         ed->filePath = path;
+        ed->encodingName = codecName;
         ed->setPlainText(text);
         ed->document()->setModified(false);
+        syncEncodingMenu();
         updateStatus();
     }
 
@@ -111,6 +119,7 @@ protected:
 private:
     QTabWidget* tabs_ = nullptr;
     QLabel* status_label_ = nullptr;
+    QActionGroup* encoding_group_ = nullptr;
 
     CodeEditor* currentEditor() const {
         return qobject_cast<CodeEditor*>(tabs_->currentWidget());
@@ -121,6 +130,7 @@ private:
         new CodeHighlighter(editor->document());
 
         connect(editor, &QPlainTextEdit::cursorPositionChanged, this, &ShardWindow::updateStatus);
+        connect(editor, &CodeEditor::zoomChanged, this, [this](int) { updateStatus(); });
         connect(editor->document(), &QTextDocument::modificationChanged, this, [this, editor](bool mod) {
             int idx = tabs_->indexOf(editor);
             if (idx != -1) {
@@ -137,12 +147,45 @@ private:
         return editor;
     }
 
+    void changeEncoding(const QByteArray& newCodecName) {
+        CodeEditor* ed = currentEditor();
+        if (!ed) return;
+
+        ed->encodingName = newCodecName;
+
+        // If the file exists on disk and wasn't edited yet, reload it with the chosen encoding
+        if (!ed->filePath.isEmpty() && !ed->document()->isModified()) {
+            QFile f(ed->filePath);
+            if (f.open(QIODevice::ReadOnly)) {
+                QByteArray raw = f.readAll();
+                f.close();
+                QTextCodec* codec = QTextCodec::codecForName(newCodecName);
+                ed->setPlainText(codec ? codec->toUnicode(raw) : QString::fromUtf8(raw));
+                ed->document()->setModified(false);
+            }
+        } else {
+            // Mark dirty so the user remembers to save in the new encoding
+            ed->document()->setModified(true);
+        }
+        updateStatus();
+    }
+
+    void syncEncodingMenu() {
+        CodeEditor* ed = currentEditor();
+        if (!ed || !encoding_group_) return;
+        for (QAction* act : encoding_group_->actions()) {
+            if (act->data().toByteArray() == ed->encodingName) {
+                act->setChecked(true);
+                break;
+            }
+        }
+    }
+
     bool maybeSaveEditor(CodeEditor* ed) {
         if (!ed || !ed->document()->isModified()) {
             return true;
         }
 
-        // B*gger, user tried to bin unsaved work. Ask before throwing it in the skip.
         QString name = ed->filePath.isEmpty()
             ? QStringLiteral("untitled")
             : QFileInfo(ed->filePath).fileName();
@@ -192,8 +235,9 @@ private:
             return false;
         }
 
-        QByteArray utf8 = ed->toPlainText().toUtf8();
-        out.write(utf8);
+        QTextCodec* codec = QTextCodec::codecForName(ed->encodingName);
+        QByteArray encoded = codec ? codec->fromUnicode(ed->toPlainText()) : ed->toPlainText().toUtf8();
+        out.write(encoded);
         out.close();
 
         ed->filePath = target;
@@ -277,7 +321,6 @@ private:
             if (q.isEmpty()) return;
             QString rep = replaceInput->text();
 
-            // Wrap everything in a single undo block so Ctrl+Z reverts the whole mess at once
             QTextCursor c = ed->textCursor();
             c.beginEditBlock();
             c.movePosition(QTextCursor::Start);
@@ -301,11 +344,12 @@ private:
         QTextCursor c = ed->textCursor();
         QString path = ed->filePath.isEmpty() ? QStringLiteral("scratchpad") : ed->filePath;
         status_label_->setText(
-            QStringLiteral(" %1  |  Ln %2, Col %3  |  Lines: %4 ")
+            QStringLiteral(" %1  |  Ln %2, Col %3  |  %4  |  Zoom: %5% ")
                 .arg(path)
                 .arg(c.blockNumber() + 1)
                 .arg(c.positionInBlock() + 1)
-                .arg(ed->blockCount()));
+                .arg(QString::fromLatin1(ed->encodingName))
+                .arg(ed->zoomPercent()));
     }
 
     void setupMenus() {
@@ -321,13 +365,55 @@ private:
         fileMenu->addAction(QStringLiteral("E&xit"), this, &QWidget::close, QKeySequence::Quit);
 
         QMenu* editMenu = menuBar()->addMenu(QStringLiteral("&Edit"));
+        editMenu->addAction(QStringLiteral("&Undo"), this, [this]() { if (auto* ed = currentEditor()) ed->undo(); }, QKeySequence::Undo);
+        editMenu->addAction(QStringLiteral("&Redo"), this, [this]() { if (auto* ed = currentEditor()) ed->redo(); }, QKeySequence::Redo);
+        editMenu->addSeparator();
+        editMenu->addAction(QStringLiteral("Cu&t"), this, [this]() { if (auto* ed = currentEditor()) ed->cut(); }, QKeySequence::Cut);
+        editMenu->addAction(QStringLiteral("&Copy"), this, [this]() { if (auto* ed = currentEditor()) ed->copy(); }, QKeySequence::Copy);
+        editMenu->addAction(QStringLiteral("&Paste"), this, [this]() { if (auto* ed = currentEditor()) ed->paste(); }, QKeySequence::Paste);
+        editMenu->addAction(QStringLiteral("Select &All"), this, [this]() { if (auto* ed = currentEditor()) ed->selectAll(); }, QKeySequence::SelectAll);
+        editMenu->addSeparator();
         editMenu->addAction(QStringLiteral("&Find..."), this, &ShardWindow::findText, QKeySequence::Find);
         editMenu->addAction(QStringLiteral("&Replace..."), this, &ShardWindow::replaceTextDialog, QKeySequence(Qt::CTRL + Qt::Key_H));
+
+        QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("&View"));
+        viewMenu->addAction(QStringLiteral("&Reset Zoom"), this, [this]() {
+            if (auto* ed = currentEditor()) ed->resetZoom();
+        }, QKeySequence(Qt::CTRL + Qt::Key_0));
+
+        QAction* wrapAct = viewMenu->addAction(QStringLiteral("&Word Wrap"));
+        wrapAct->setCheckable(true);
+        connect(wrapAct, &QAction::toggled, this, [this](bool checked) {
+            if (auto* ed = currentEditor()) {
+                ed->setLineWrapMode(checked ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
+            }
+        });
+
+        QMenu* encMenu = menuBar()->addMenu(QStringLiteral("En&coding"));
+        encoding_group_ = new QActionGroup(this);
+        encoding_group_->setExclusive(true);
+
+        const QList<QPair<QString, QByteArray>> encodings = {
+            {QStringLiteral("UTF-8"), "UTF-8"},
+            {QStringLiteral("Windows-1251 (Cyrillic)"), "Windows-1251"},
+            {QStringLiteral("UTF-16LE"), "UTF-16LE"},
+            {QStringLiteral("ISO-8859-1 (Latin-1)"), "ISO-8859-1"}
+        };
+
+        for (const auto& pair : encodings) {
+            QAction* act = encMenu->addAction(pair.first);
+            act->setCheckable(true);
+            act->setData(pair.second);
+            if (pair.second == "UTF-8") act->setChecked(true);
+            encoding_group_->addAction(act);
+            connect(act, &QAction::triggered, this, [this, code = pair.second]() {
+                changeEncoding(code);
+            });
+        }
     }
 };
 
 static void ApplyDarkTheme(QApplication& app) {
-    // Fusion style + dark palette so Windows doesn't blind you with 1998 white dialog boxes
     app.setStyle(QStringLiteral("Fusion"));
     QPalette p;
     p.setColor(QPalette::Window, QColor(24, 26, 31));

@@ -5,7 +5,7 @@
 CodeEditor::CodeEditor(QWidget* parent) : QPlainTextEdit(parent) {
     line_number_area_ = new LineNumberArea(this);
 
-    QFont font(QStringLiteral("Consolas"), 11);
+    QFont font(QStringLiteral("Consolas"), kDefaultFontSize);
     font.setStyleHint(QFont::Monospace);
     setFont(font);
     setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -13,10 +13,42 @@ CodeEditor::CodeEditor(QWidget* parent) : QPlainTextEdit(parent) {
 
     connect(this, &CodeEditor::blockCountChanged, this, &CodeEditor::updateLineNumberAreaWidth);
     connect(this, &CodeEditor::updateRequest, this, &CodeEditor::updateLineNumberArea);
-    connect(this, &CodeEditor::cursorPositionChanged, this, &CodeEditor::highlightCurrentLine);
+    connect(this, &CodeEditor::cursorPositionChanged, this, &CodeEditor::onCursorMoved);
 
     updateLineNumberAreaWidth(0);
-    highlightCurrentLine();
+    onCursorMoved();
+}
+
+int CodeEditor::zoomPercent() const {
+    int pt = font().pointSize();
+    return (pt > 0) ? qRound((pt * 100.0) / kDefaultFontSize) : 100;
+}
+
+void CodeEditor::resetZoom() {
+    QFont f = font();
+    f.setPointSize(kDefaultFontSize);
+    setFont(f);
+    setTabStopDistance(fontMetrics().horizontalAdvance(QLatin1Char(' ')) * 4);
+    updateLineNumberAreaWidth(0);
+    emit zoomChanged(zoomPercent());
+}
+
+void CodeEditor::wheelEvent(QWheelEvent* event) {
+    // Ctrl + Mouse Wheel zooms text like a proper modern editor instead of scrolling at snail speed
+    if (event->modifiers() & Qt::ControlModifier) {
+        int delta = event->angleDelta().y();
+        if (delta > 0) {
+            zoomIn(1);
+        } else if (delta < 0 && font().pointSize() > 6) {
+            zoomOut(1);
+        }
+        setTabStopDistance(fontMetrics().horizontalAdvance(QLatin1Char(' ')) * 4);
+        updateLineNumberAreaWidth(0);
+        emit zoomChanged(zoomPercent());
+        event->accept();
+        return;
+    }
+    QPlainTextEdit::wheelEvent(event);
 }
 
 int CodeEditor::lineNumberAreaWidth() const {
@@ -84,7 +116,60 @@ void CodeEditor::keyPressEvent(QKeyEvent* event) {
     QPlainTextEdit::keyPressEvent(event);
 }
 
-void CodeEditor::highlightCurrentLine() {
+void CodeEditor::highlightMatchingBrackets(QList<QTextEdit::ExtraSelection>& selections) {
+    QTextDocument* doc = document();
+    int pos = textCursor().position();
+    int len = doc->characterCount();
+
+    auto isOpen = [](QChar c) { return c == '(' || c == '{' || c == '['; };
+    auto isClose = [](QChar c) { return c == ')' || c == '}' || c == ']'; };
+    auto matchOf = [](QChar c) -> QChar {
+        switch (c.unicode()) {
+            case '(': return ')'; case ')': return '(';
+            case '{': return '}'; case '}': return '{';
+            case '[': return ']'; case ']': return '[';
+            default: return QChar();
+        }
+    };
+
+    int targetPos = -1;
+    if (pos < len && (isOpen(doc->characterAt(pos)) || isClose(doc->characterAt(pos)))) {
+        targetPos = pos;
+    } else if (pos > 0 && (isOpen(doc->characterAt(pos - 1)) || isClose(doc->characterAt(pos - 1)))) {
+        targetPos = pos - 1;
+    }
+    if (targetPos < 0) return;
+
+    QChar ch = doc->characterAt(targetPos);
+    QChar target = matchOf(ch);
+    int dir = isOpen(ch) ? 1 : -1;
+    int depth = 0;
+
+    // Cap scan distance at 16KB so huge files don't stall cursor movement
+    int limit = (dir > 0) ? qMin(len - 1, targetPos + 16384) : qMax(0, targetPos - 16384);
+    for (int i = targetPos; i != limit + dir; i += dir) {
+        QChar cur = doc->characterAt(i);
+        if (cur == ch) ++depth;
+        else if (cur == target) --depth;
+
+        if (depth == 0) {
+            QTextEdit::ExtraSelection s1, s2;
+            s1.format.setBackground(QColor(65, 75, 95));
+            s1.format.setForeground(QColor(255, 200, 90));
+            s2.format = s1.format;
+
+            QTextCursor c1(doc); c1.setPosition(targetPos); c1.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+            QTextCursor c2(doc); c2.setPosition(i); c2.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+            s1.cursor = c1;
+            s2.cursor = c2;
+            selections.append(s1);
+            selections.append(s2);
+            return;
+        }
+    }
+}
+
+void CodeEditor::onCursorMoved() {
     QList<QTextEdit::ExtraSelection> extraSelections;
     if (!isReadOnly()) {
         QTextEdit::ExtraSelection selection;
@@ -94,6 +179,7 @@ void CodeEditor::highlightCurrentLine() {
         selection.cursor.clearSelection();
         extraSelections.append(selection);
     }
+    highlightMatchingBrackets(extraSelections);
     setExtraSelections(extraSelections);
 }
 
