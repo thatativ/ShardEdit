@@ -1,4 +1,3 @@
-﻿@'
 # ShardEdit
 
 > ⚠️ **Disclaimer:** 100% vibe-coded. Not a single line of this repository was written by hand — the architecture, C++20 boilerplate, Qt5 widgets, and even the grumpy Rockstar-style comments were prompted straight out of an AI. Use at your own risk.
@@ -30,4 +29,4 @@ C:\Qt\Qt5.14.2\5.14.2\msvc2017_64\bin\windeployqt.exe build\Release\ShardEdit.ex
 
 ## License
 [MIT](LICENSE)
-'@ | Set-Content -Encoding UTF8 "README.md"
+Set-Content -Encoding UTF8 "README.md"
