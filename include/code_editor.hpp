@@ -13,20 +13,30 @@ public:
 
     void lineNumberAreaPaintEvent(QPaintEvent* event);
     int lineNumberAreaWidth() const;
+    void resetZoom();
+    int zoomPercent() const;
 
     QString filePath;
+    QByteArray encodingName = "UTF-8";
+
+signals:
+    void zoomChanged(int percent);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
 
 private slots:
     void updateLineNumberAreaWidth(int newBlockCount);
-    void highlightCurrentLine();
+    void onCursorMoved();
     void updateLineNumberArea(const QRect& rect, int dy);
 
 private:
     QWidget* line_number_area_;
+    static constexpr int kDefaultFontSize = 11;
+
+    void highlightMatchingBrackets(QList<QTextEdit::ExtraSelection>& selections);
 };
 
 class LineNumberArea : public QWidget {
