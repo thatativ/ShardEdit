@@ -7,13 +7,14 @@ Fast, no-nonsense C++20 code and log editor built on **Qt5 Widgets** and memory-
 ## Features
 - **Memory-Mapped Loading**: Opens large source files and crash logs directly from virtual memory (`QFile::map`) without slow buffered stream reads.
 - **Multi-Tab Workspace**: Movable, closable tabs with dirty-state indicators (`*`), unsaved-changes prompts, and drag-and-drop support.
+- **Encoding Switcher**: Read, reload, and save files in `UTF-8`, `Windows-1251`, `UTF-16LE`, and `ISO-8859-1`.
+- **Zoom & Word Wrap**: Smooth `Ctrl + Mouse Wheel` text scaling (reset via `Ctrl + 0`) and toggleable line wrapping.
 - **Find & Replace (`Ctrl+H`)**: Wrap-around search, single replacement, and single-undo-block `Replace All`.
-- **Smart Auto-Indent**: Preserves current line indentation on `Enter` and automatically adds 4 spaces after `{` (C++) or `:` (Python); `Tab` inserts 4 spaces.
+- **Smart Auto-Indent & Bracket Matching**: Preserves current line indentation on `Enter`, adds 4 spaces after `{` (C++) or `:` (Python), highlights matching `()`, `{}`, `[]` pairs, and inserts 4 spaces on `Tab`.
 - **Syntax Highlighting**: Built-in `QSyntaxHighlighter` for C++, Python, preprocessor directives, hex literals, and comments (with an early bailout for huge single-line minified blobs).
 - **Custom Gutter**: Line numbers with active-line highlighting and a dark Fusion palette.
 
 ## Known Limitations
-- **UTF-8 Focused**: Currently assumes UTF-8 / ASCII text when mapping files into memory.
 - **Plain-Text Search Only**: Supports `Ctrl+F` and `Ctrl+H` literal search/replace, no regex mode yet.
 
 ## Build (Visual Studio 2019)
