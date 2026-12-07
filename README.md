@@ -29,4 +29,3 @@ C:\Qt\Qt5.14.2\5.14.2\msvc2017_64\bin\windeployqt.exe build\Release\ShardEdit.ex
 
 ## License
 [MIT](LICENSE)
-Set-Content -Encoding UTF8 "README.md"
