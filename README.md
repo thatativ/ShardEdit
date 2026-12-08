@@ -4,6 +4,8 @@
 
 Fast, no-nonsense C++20 code and log editor built on **Qt5 Widgets** and memory-mapped file I/O (`QFile::map`).
 
+<img width="1185" height="798" alt="ShardEdit Screenshot" src="https://github.com/user-attachments/assets/eab256e9-3c9d-40f0-b059-f525ecde45c2" />
+
 ## Features
 - **Memory-Mapped Loading**: Opens large source files and crash logs directly from virtual memory (`QFile::map`) without slow buffered stream reads.
 - **Multi-Tab Workspace**: Movable, closable tabs with dirty-state indicators (`*`), unsaved-changes prompts, and drag-and-drop support.
