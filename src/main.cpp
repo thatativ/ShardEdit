@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDialog>
+#include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFile>
@@ -13,6 +14,9 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMainWindow>
@@ -20,6 +24,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTextCodec>
@@ -53,7 +58,10 @@ public:
         });
 
         setupMenus();
-        createNewTab();
+        restoreSession();
+        if (tabs_->count() == 0) {
+            createNewTab();
+        }
     }
 
     void openFile(const QString& path, const QByteArray& codecName = "UTF-8") {
@@ -81,7 +89,19 @@ public:
         QTextCodec* codec = QTextCodec::codecForName(codecName);
         QString text = codec ? codec->toUnicode(rawBytes) : QString::fromUtf8(rawBytes);
 
-        CodeEditor* ed = createNewTab(QFileInfo(path).fileName());
+        // Reuse single empty untouched scratchpad tab if present
+        CodeEditor* ed = nullptr;
+        if (tabs_->count() == 1) {
+            auto* first = qobject_cast<CodeEditor*>(tabs_->widget(0));
+            if (first && first->filePath.isEmpty() && !first->document()->isModified() && first->toPlainText().isEmpty()) {
+                ed = first;
+                tabs_->setTabText(0, QFileInfo(path).fileName());
+            }
+        }
+        if (!ed) {
+            ed = createNewTab(QFileInfo(path).fileName());
+        }
+
         ed->filePath = path;
         ed->encodingName = codecName;
         ed->setPlainText(text);
@@ -92,13 +112,8 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override {
-        for (int i = tabs_->count() - 1; i >= 0; --i) {
-            tabs_->setCurrentIndex(i);
-            if (!maybeSaveEditor(qobject_cast<CodeEditor*>(tabs_->widget(i)))) {
-                event->ignore();
-                return;
-            }
-        }
+        // Silently snapshot all open tabs (including unsaved scratchpads) like Sublime Text
+        saveSession();
         event->accept();
     }
 
@@ -121,6 +136,91 @@ private:
     QLabel* status_label_ = nullptr;
     QActionGroup* encoding_group_ = nullptr;
 
+    QString sessionFilePath() const {
+        QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        QDir().mkpath(dir);
+        return dir + QStringLiteral("/session.json");
+    }
+
+    void saveSession() {
+        QJsonArray arr;
+        for (int i = 0; i < tabs_->count(); ++i) {
+            auto* ed = qobject_cast<CodeEditor*>(tabs_->widget(i));
+            if (!ed) continue;
+
+            // Skip completely blank untouched tabs
+            if (ed->filePath.isEmpty() && ed->toPlainText().isEmpty()) continue;
+
+            QJsonObject obj;
+            obj[QStringLiteral("filePath")] = ed->filePath;
+            obj[QStringLiteral("encoding")] = QString::fromLatin1(ed->encodingName);
+            obj[QStringLiteral("modified")] = ed->document()->isModified();
+            obj[QStringLiteral("cursor")] = ed->textCursor().position();
+            // Store full text for unsaved scratchpads or dirty files
+            if (ed->filePath.isEmpty() || ed->document()->isModified()) {
+                obj[QStringLiteral("text")] = ed->toPlainText();
+            }
+            arr.append(obj);
+        }
+
+        QJsonObject root;
+        root[QStringLiteral("activeTab")] = tabs_->currentIndex();
+        root[QStringLiteral("tabs")] = arr;
+
+        QFile f(sessionFilePath());
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+            f.close();
+        }
+    }
+
+    void restoreSession() {
+        QFile f(sessionFilePath());
+        if (!f.open(QIODevice::ReadOnly)) return;
+
+        QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+        f.close();
+        if (!doc.isObject()) return;
+
+        QJsonObject root = doc.object();
+        QJsonArray arr = root[QStringLiteral("tabs")].toArray();
+
+        for (const QJsonValue& val : arr) {
+            QJsonObject obj = val.toObject();
+            QString path = obj[QStringLiteral("filePath")].toString();
+            QByteArray enc = obj[QStringLiteral("encoding")].toString(QStringLiteral("UTF-8")).toLatin1();
+            bool mod = obj[QStringLiteral("modified")].toBool();
+            int cursorPos = obj[QStringLiteral("cursor")].toInt(0);
+
+            if (!path.isEmpty() && !mod && QFileInfo::exists(path)) {
+                openFile(path, enc);
+            } else if (obj.contains(QStringLiteral("text"))) {
+                QString title = path.isEmpty() ? QStringLiteral("untitled") : QFileInfo(path).fileName();
+                CodeEditor* ed = createNewTab(title);
+                ed->filePath = path;
+                ed->encodingName = enc;
+                ed->setPlainText(obj[QStringLiteral("text")].toString());
+                ed->document()->setModified(mod);
+                if (mod) {
+                    int idx = tabs_->indexOf(ed);
+                    if (idx != -1) tabs_->setTabText(idx, title + QStringLiteral("*"));
+                }
+            }
+
+            if (auto* cur = currentEditor()) {
+                QTextCursor c = cur->textCursor();
+                c.setPosition(qBound(0, cursorPos, cur->document()->characterCount() - 1));
+                cur->setTextCursor(c);
+            }
+        }
+
+        int activeIdx = root[QStringLiteral("activeTab")].toInt(0);
+        if (activeIdx >= 0 && activeIdx < tabs_->count()) {
+            tabs_->setCurrentIndex(activeIdx);
+        }
+        syncEncodingMenu();
+        updateStatus();
+    }
     CodeEditor* currentEditor() const {
         return qobject_cast<CodeEditor*>(tabs_->currentWidget());
     }
@@ -153,7 +253,6 @@ private:
 
         ed->encodingName = newCodecName;
 
-        // If the file exists on disk and wasn't edited yet, reload it with the chosen encoding
         if (!ed->filePath.isEmpty() && !ed->document()->isModified()) {
             QFile f(ed->filePath);
             if (f.open(QIODevice::ReadOnly)) {
@@ -164,7 +263,6 @@ private:
                 ed->document()->setModified(false);
             }
         } else {
-            // Mark dirty so the user remembers to save in the new encoding
             ed->document()->setModified(true);
         }
         updateStatus();
@@ -249,6 +347,7 @@ private:
         updateStatus();
         return true;
     }
+
     void findText() {
         CodeEditor* ed = currentEditor();
         if (!ed) return;
@@ -266,7 +365,6 @@ private:
             }
         }
     }
-
     void replaceTextDialog() {
         CodeEditor* ed = currentEditor();
         if (!ed) return;
@@ -430,6 +528,8 @@ static void ApplyDarkTheme(QApplication& app) {
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
+    app.setOrganizationName(QStringLiteral("thatativ"));
+    app.setApplicationName(QStringLiteral("ShardEdit"));
     ApplyDarkTheme(app);
 
     ShardWindow win;
